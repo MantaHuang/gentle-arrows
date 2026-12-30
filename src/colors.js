@@ -51,13 +51,15 @@
     return colors;
   }
   function colorize(board){
+    // Seeded ties keep restored boards stable without preferring early IDs or palette slots.
+    const rng=G.random(board.colorSeed??1);
     const graph=adjacency(board), colors=[], counts=palette.map(()=>0);
     const remaining=new Set(graph.keys()), used=new Uint8Array(graph.length);
     const saturation=new Uint8Array(graph.length);
     while(remaining.size){
       let id, priority=-1;
       for(const i of remaining){
-        const rank=saturation[i]*1000+graph[i].size*10+board.paths[i].length;
+        const rank=saturation[i]*1000+graph[i].size*10+board.paths[i].length+rng();
         if(rank>priority){id=i; priority=rank;}
       }
       let best=-Infinity, pick;
@@ -70,7 +72,7 @@
           const d=distances[c][k]; min=Math.min(min,d);
           score+=d*(1+.55*(n-1));
         }
-        score+=min*2;
+        score+=min*2+rng()*1e-7;
         if(score>best){pick=c;best=score;}
       }
       if(pick===undefined) return peel(graph);

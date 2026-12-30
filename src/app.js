@@ -2,12 +2,13 @@
 (() => {
   const G=globalThis.Gentle, $=s=>document.querySelector(s);
   const canvas=$('#board'), ctx=canvas.getContext('2d'), drawer=$('#drawer');
-  const system=matchMedia('(prefers-color-scheme: dark)'), key='gentle-arrows.v2';
-  const options={theme:'light',sound:false,haptic:true,reduce:matchMedia('(prefers-reduced-motion: reduce)').matches};
+  const system=matchMedia('(prefers-color-scheme: dark)'), key='gentle-arrows.v3';
+  const switches=['sound','haptic','reduce','fun','immediate','badge'];
+  const options={fun:true,immediate:false,badge:true,theme:'light',sound:false,haptic:true,reduce:matchMedia('(prefers-reduced-motion: reduce)').matches};
   const intro='轻点箭头，让它沿箭尖方向飞出';
   const seed=()=>Math.floor(Math.random()*4294967296);
   let game,graph,view,phase=0,dark,locked=false,frame=0,tween,noticeTimer,audio;
-  let queue=[],restoreView,entryAnimation,worker;
+  let queue=[],overview,restoreView,entryAnimation,worker;
   const waiting=new Map();
   let serial=0;
   const fx={flights:[],selected:[],mark:null,reduced:false};
@@ -16,7 +17,12 @@
   function load(){
     try{
       const saved=JSON.parse(localStorage.getItem(key));
-      if(!saved) return;
+      if(!saved){
+        const old=JSON.parse(localStorage.getItem('gentle-arrows.v2'))?.options;
+        if(['light','dark','auto'].includes(old?.theme)) options.theme=old.theme;
+        for(const k of ['sound','haptic','reduce']) if(typeof old?.[k]==='boolean') options[k]=old[k];
+        return;
+      }
       function validate(item){
         const b=item.board;
         if(!Number.isInteger(b.w)||!G.certify(b)||!Array.isArray(item.removed)) throw Error();
@@ -26,14 +32,16 @@
           for(const blocker of graph.blockers[id]) if(!gone.has(blocker)) throw Error();
           gone.add(id);state.removed.push(id);
         }
+        if(!Number.isSafeInteger(item.collisions)||item.collisions<0||typeof item.hintUsed!=='boolean') throw Error();
+        state.collisions=item.collisions;state.hintUsed=item.hintUsed;
         return state;
       }
       const state=validate(saved);
       state.past=saved.past.slice(-12).map(value=>{
-        const {board,removed}=validate(value);return {board,removed};
+        const {board,removed,collisions,hintUsed}=validate(value);return {board,removed,collisions,hintUsed};
       });
       if(!['light','dark','auto'].includes(saved.options.theme)) throw Error();
-      for(const name of ['sound','haptic','reduce']) if(typeof saved.options[name]!=='boolean') throw Error();
+      for(const name of switches) if(typeof saved.options[name]!=='boolean') throw Error();
       Object.assign(options,saved.options);
       phase=Number.isSafeInteger(saved.phase)&&saved.phase>=0?saved.phase:0;
       if(saved.camera?.length===3&&saved.camera.every(Number.isFinite)) restoreView=saved.camera;
@@ -42,7 +50,7 @@
   }
   function save(){
     try{
-      const camera=[view.zoom,...view.grid(view.center)];
+      const v=overview?.view??view, camera=[v.zoom,...v.grid(v.center)];
       localStorage.setItem(key,JSON.stringify({...game,phase,options,camera}));
     }catch{ /* Play remains available without persistence. */ }
   }
@@ -50,8 +58,8 @@
   // where browsers disallow workers loaded from a neighboring file.
   function startWorker(){
     function serve(){
-      self.onmessage=({data:{id,w,seed,index}})=>{
-        self.postMessage({id,board:self.Gentle.waveBoard(w,seed,index)});
+      self.onmessage=({data:{id,args}})=>{
+        self.postMessage({id,board:self.Gentle.waveBoard(...args)});
       };
     }
     if(typeof Worker==='undefined'||!URL.createObjectURL) return;
@@ -65,35 +73,29 @@
       };
       worker.onerror=()=>{
         worker.terminate();worker=null;
-        for(const {resolve,w,index} of waiting.values()) resolve(localBoard(w,index));
+        for(const {resolve,args} of waiting.values()) resolve(G.localBoard(...args));
         waiting.clear();
       };
     }catch{worker=null;}
     finally{URL.revokeObjectURL(url);}
   }
-  // Restricted webviews may disable workers. Yield between single tries.
-  async function localBoard(w,index){
-    const target=G.cadence[index%G.cadence.length], rng=G.random(seed());
-    for(let i=0;i<24;i++){
-      await new Promise(resolve=>setTimeout(resolve,12));
-      const board=G.build(w,rng,target);
-      if(G.certify(board)) return board;
-    }
-    return G.template(w);
+  function recent(){
+    return [...game.past,game].map(item=>G.signature(item.board));
   }
   function prepare(w,index){
-    if(!worker) return localBoard(w,index);
+    const args=[w,seed(),index,options.fun,recent()];
+    if(!worker) return G.localBoard(...args);
     return new Promise(resolve=>{
       const id=++serial;
-      waiting.set(id,{resolve,w,index});
-      worker.postMessage({id,w,seed:seed(),index});
+      waiting.set(id,{resolve,args});
+      worker.postMessage({id,args});
     });
   }
   function prefetch(){
     while(queue.length<2) queue.push(prepare(game.board.w,phase+queue.length+1));
   }
   function announce(message=intro,duration=1900){
-    clearTimeout(noticeTimer);$('#notice').textContent=message;
+    clearTimeout(noticeTimer);$('#notice').classList.toggle('badge',message.startsWith('✦'));$('#notice').textContent=message;
     if(message!==intro) noticeTimer=setTimeout(()=>announce(),duration);
   }
   function theme(){
@@ -120,7 +122,8 @@
     }catch{}
   }
   function zoomControls(){
-    const percent=Math.round(view.zoom*100);
+    const percent=Math.round((overview?.view??view).zoom*100);
+    $('#overview').hidden=!overview&&view.zoom<=1.05;
     $('#scale').value=percent;
     $('#ratio').textContent=(percent/100).toFixed(percent%10?2:1)+'×';
     $('#minus').disabled=$('#home').disabled=percent===100;
@@ -133,6 +136,7 @@
     request();
   }
   function resize(reset=false){
+    endOverview();
     const {width,height}=canvas.getBoundingClientRect(), ratio=Math.min(devicePixelRatio||1,4);
     const old=view, {w,h}=game.board;
     canvas.width=Math.round(width*ratio);canvas.height=Math.round(height*ratio);
@@ -152,10 +156,10 @@
       zoomControls();
       if(f===1){const done=tween.done;tween=null;save();done?.();}
     }
-    if(fx.mark && now>=fx.mark.start+fx.mark.duration) fx.mark=null;
+    for(const k of ['mark','shine','unlock']) if(fx[k]&&now>=fx[k].start+fx[k].duration) fx[k]=null;
     fx.flights=fx.flights.filter(a=>now<a.start+a.duration);
     G.draw(ctx,game.board,graph,view,fx,now,dark);
-    if(fx.flights.length||fx.mark||tween) request();
+    if(fx.flights.length||fx.mark||fx.shine||fx.unlock||tween) request();
   }
   function moveTo(zoom,grid,done){
     const target=new G.View(view.width,view.height,view.w,view.h).anchor(zoom,grid,view.center);
@@ -166,8 +170,31 @@
     tween={z:view.zoom,end:target.zoom,from:view.offset,delta,start:performance.now(),duration:235,done};
     request();
   }
+  function beginOverview(e){
+    if(overview||locked||pointers.size||view.zoom<=1.05||drawer.open) return;
+    if(e.pointerId!=null){
+      if(e.button!==0) return;
+      e.currentTarget.setPointerCapture(e.pointerId);
+    }
+    overview={view:new G.View(view.width,view.height,view.w,view.h).set(view.zoom,view.offset),id:e.pointerId};
+    $('#overview').setAttribute('aria-pressed','true');
+    tween=null;moveTo(1,view.origin);
+  }
+  function endOverview(e){
+    if(!overview||(e?.pointerId!=null&&e.pointerId!==overview.id)) return;
+    view=overview.view;overview=null;tween=null;
+    $('#overview').setAttribute('aria-pressed','false');
+    zoomControls();request();save();
+  }
+  const overviewButton=$('#overview');
+  overviewButton.addEventListener('pointerdown',beginOverview);
+  for(const name of ['pointerup','pointercancel','lostpointercapture','blur']) overviewButton.addEventListener(name,endOverview);
+  overviewButton.addEventListener('contextmenu',e=>e.preventDefault());
+  overviewButton.addEventListener('keydown',e=>{if([' ','Enter'].includes(e.key)) beginOverview(e);});
+  overviewButton.addEventListener('keyup',e=>{if([' ','Enter'].includes(e.key)) endOverview(e);});
+  window.addEventListener('blur',()=>endOverview());
   function zoomTo(z,smooth=true){
-    if(locked||pointers.size){zoomControls();return;}
+    if(locked||overview||pointers.size){zoomControls();return;}
     tween=null;
     const p=view.grid(view.center);
     if(smooth) moveTo(G.clamp(z,1,G.maxZoom),p);
@@ -177,14 +204,14 @@
     pointers.clear();gesture=null;fx.selected=[];request();
   }
   function resetFx(){
-    cancelInput();tween=null;fx.mark=null;fx.flights=[];announce();
+    cancelInput();tween=null;fx.mark=fx.shine=fx.unlock=null;fx.flights=[];announce();
   }
-  function mark(ids,duration,source,blocker){
-    fx.mark={ids,start:performance.now(),duration,source,blocker};request();
+  function mark(ids,duration,source,blocker,kind){
+    fx.mark={ids,start:performance.now(),duration,source,blocker,kind};request();
   }
   function hint(){
-    if(locked||pointers.size) return;
-    const free=graph.free, id=free[Math.floor(Math.random()*free.length)];
+    if(locked||overview||pointers.size) return;
+    const id=game.hint();save();
     if(id==null) return;
     const path=game.board.paths[id], points=path.map(c=>G.xy(c,view.w));
     const outside=points.some(p=>view.screen(p).some((x,k)=>x<view.cell*.32||x>(k?view.height:view.width)-view.cell*.32));
@@ -202,25 +229,43 @@
   }
   function select(ids){
     if(!ids.length) return;
-    if(ids.length>1){mark(ids,850);announce('再轻点一下想移出的箭头');return;}
-    const [id]=ids, blocker=graph.nearest[id];
-    if(blocker){
-      mark([blocker.id],720,id,blocker);announce('前面有箭挡着，试试先移开它');return;
+    const now=performance.now(), [id]=ids, event=game.tap(ids,now,options.immediate);
+    if(event.kind==='ambiguity'){mark(ids,850);announce('再轻点一下想移出的箭头');return;}
+    if(event.kind==='empty') return;
+    save();
+    if(event.kind==='lock'){
+      mark([event.keyId],950,id,null,'lock');announce('先移走带钥匙的箭即可解锁');return;
     }
-    if(!game.take(id)) return;
+    if(event.kind==='nudge'){
+      mark(options.reduce?[id]:[],200,id,null,'nudge');
+      announce('前方还有箭，再点一次查看挡路箭',2500);return;
+    }
+    if(event.kind==='blocker'){
+      mark([event.blocker.id],750,id,event.blocker,'blocker');announce('先移开圆圈标出的挡路箭');return;
+    }
     feedback();fx.mark=null;
+    const chain=options.fun&&event.opened.length>=2;
+    if(!options.reduce){
+      if(chain) fx.shine={start:now,duration:450,ids:event.opened};
+      if(id===game.board.lockPair?.keyId) fx.unlock={start:now,duration:460,id:game.board.lockPair.lockId};
+    }
     const {w,h,paths}=game.board;
     const distance=G.travelToExit(paths[id],w,h);
     const duration=options.reduce?0:Math.min(460,210+distance*17);
     if(duration) fx.flights.push({id,start:performance.now(),duration,distance});
-    refresh();save();
+    refresh();
     if(!graph.active.length){
       locked=true;cancelInput();announce('');
       const end=Math.max(performance.now(),...fx.flights.map(a=>a.start+a.duration));
-      setTimeout(()=>change('auto'),Math.max(0,end-performance.now())+350);
-    }else announce();
+      const badge=game.collisions===0&&options.badge?(game.hintUsed?'✦ 零碰撞清盘':'✦ 零碰撞 · 独立清盘'):'';
+      if(badge) announce(badge,2400);
+      setTimeout(()=>change('auto',game.board.w,badge),Math.max(0,end-performance.now())+350);
+    }else if(chain) announce('一箭开'+(event.opened.length===2?'两':event.opened.length)+'路！');
+    else if(id===game.board.lockPair?.keyId) announce('锁扣已打开');
+    else announce();
   }
-  async function change(mode,width=game.board.w){
+  async function change(mode,width=game.board.w,badge){
+    if(overview) return;
     if(locked&&mode!=='auto') return;
     locked=true;
     resetFx();
@@ -229,10 +274,14 @@
     if(undo){
       game.undo();phase=Math.max(0,phase-1);
     }else{
-      const next=await (queue.shift()??prepare(width,phase+1));
+      let next=await (queue.shift()??prepare(width,phase+1));
+      // A prefetched sibling may have become the current board meanwhile.
+      const seen=recent();
+      if(seen.includes(G.signature(next))) next=G.template(width,G.variation(phase+1,options.fun),seed(),seen);
       game.change(next);phase++;
     }
     refresh();resize(true);save();prefetch();
+    if(badge) announce(badge,1800);
     if(!options.reduce){
       entryAnimation=canvas.animate([{opacity:0},{opacity:1}],{duration:250,easing:'ease-out'});
       await entryAnimation.finished.catch(()=>{});
@@ -240,7 +289,7 @@
     locked=false;
   }
   function undo(){
-    if(locked||pointers.size) return;
+    if(locked||overview||pointers.size) return;
     if(!game.removed.length){if(game.past.length) change('undo');return;}
     resetFx();game.undo();refresh();save();
   }
@@ -265,7 +314,7 @@
     }
   },true);
   canvas.addEventListener('pointerdown',e=>{
-    if(locked||e.button!==0||drawer.open) return;
+    if(locked||overview||e.button!==0||drawer.open) return;
     canvas.setPointerCapture(e.pointerId);tween=null;fx.mark=null;
     pointers.set(e.pointerId,local(e));beginGesture(pointers.size===1&&e.isPrimary);
   });
@@ -304,11 +353,11 @@
   $('#plus').onclick=()=>zoomTo((tween?.end??view.zoom)+.2);
   $('#home').onclick=()=>zoomTo(1);
   function settings(){
-    if(locked||pointers.size) return;
+    if(locked||overview||pointers.size) return;
     cancelInput();
     $('input[name=theme][value='+CSS.escape(options.theme)+']').checked=true;
     $('input[name=width][value="'+game.board.w+'"]').checked=true;
-    for(const k of ['sound','haptic','reduce']) $('#'+k).checked=options[k];
+    for(const k of switches) $('#'+k).checked=options[k];
     drawer.showModal();
   }
   $('#settings').onclick=$('#density').onclick=settings;
@@ -322,16 +371,17 @@
     }
     if(el.name==='theme') options.theme=el.value;
     else options[el.id]=el.checked;
+    if(el.id==='fun'){queue=[];prefetch();}
     theme();save();
     if(el.id==='sound'&&options.sound) feedback();
   });
   system.addEventListener('change',theme);
   window.addEventListener('pagehide',save);
   document.addEventListener('visibilitychange',()=>{
-    if(document.hidden){cancelInput();save();}else request();
+    if(document.hidden){endOverview();cancelInput();save();}else request();
   });
   load();
-  game??=new G.Session(G.template(10));
+  game??=new G.Session(G.template(14));
   startWorker();
   refresh();resize();theme();save();prefetch();
   if(!graph.active.length) change('auto');

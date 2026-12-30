@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const G=globalThis.Gentle, maxZoom=3;
+  const G=globalThis.Gentle, maxZoom=3.5;
   const clamp=(x,a,b)=>Math.min(b,Math.max(a,x));
   const add=([x,y],[a,b],s=1)=>[x+s*a,y+s*b];
   const dist=([x,y],[a,b])=>Math.hypot(x-a,y-b);
@@ -90,7 +90,7 @@
     ctx.lineCap='round';ctx.lineJoin='round';
     ctx.fillStyle=dark?'#35434c':'#E2E0D7';
     for(let i=0;i<board.w*board.h;i++){
-      if(graph.cells[i]!==-1) continue;
+      if(!board.mask[i]||graph.cells[i]!==-1) continue;
       const [x,y]=v.screen(G.xy(i,board.w));
       ctx.beginPath();ctx.arc(x,y,clamp(s*.033,1.05,2.05),0,Math.PI*2);ctx.fill();
     }
@@ -102,13 +102,47 @@
       }
       ctx.stroke();
     }
+    // The emblem sits at the tail, leaving the direction triangle unobscured.
+    function emblem(point,key,shake,opening){
+      ctx.save();ctx.translate(...point);
+      const unit=Math.max(18,s*.84)/24;
+      ctx.scale(unit,unit);ctx.rotate(shake);
+      if(opening){
+        ctx.globalAlpha=1-opening**3;
+        ctx.shadowBlur=12;ctx.shadowColor='#E6B14A';
+      }
+      ctx.fillStyle=dark?'#30291E':'#FFF9E9';
+      ctx.strokeStyle=dark?'#F2C880':'#91602B';
+      ctx.lineWidth=1.6;ctx.beginPath();ctx.arc(0,0,11,0,Math.PI*2);ctx.fill();ctx.stroke();
+      ctx.shadowBlur=0;
+      ctx.strokeStyle=ctx.fillStyle=dark?'#FFE1A1':'#654216';
+      ctx.lineWidth=2.15;
+      if(key){
+        ctx.rotate(-Math.PI/4);
+        ctx.beginPath();ctx.arc(-4,0,3.3,0,Math.PI*2);ctx.stroke();
+        line([[-.6,0],[7,0],[7,2.7]],[[3.8,0],[3.8,2]]);
+      }else{
+        ctx.save();ctx.translate(-3.4,0);ctx.rotate(-Math.min(1,opening*3)*1.35);
+        ctx.beginPath();ctx.moveTo(0,-.6);ctx.lineTo(0,-3);
+        ctx.arc(3.4,-3,3.4,Math.PI,2*Math.PI);ctx.lineTo(6.8,-.6);ctx.stroke();
+        ctx.restore();
+        ctx.beginPath();ctx.rect(-5.4,-.6,10.8,7.2);ctx.fill();ctx.stroke();
+        ctx.strokeStyle=dark?'#30291E':'#FFF9E9';ctx.lineWidth=1.8;line([[0,2],[0,4]]);
+      }
+      ctx.restore();
+    }
     function arrow(id,travel=0){
       const path=board.paths[id], c=G.palette[board.colors[id]][+dark];
       const mark=fx.mark;
-      let nudge=0, glow=fx.selected.includes(id)?.28:0;
+      let nudge=0, shake=0, glow=fx.selected.includes(id)?.28:0;
       if(mark){
         const f=clamp((now-mark.start)/mark.duration,0,1);
         if(mark.ids.includes(id)) glow=Math.max(glow,(1-f**4)*.28);
+        if(mark.kind==='lock'&&!fx.reduced){
+          if(mark.ids.includes(id)) glow=.16+.32*Math.sin(f*Math.PI);
+          if(id===mark.source) shake=.25*Math.sin(7*Math.PI*f)*(1-f)**3;
+        }
+        if(id===mark.source&&mark.kind==='nudge'&&!fx.reduced) nudge=Math.min(.14*s,4)*Math.sin(Math.PI*f);
         if(id===mark.source && mark.blocker){
           if(!fx.reduced) nudge=2.7*Math.sin(Math.PI*Math.min(1,f*3));
           ctx.save(); ctx.strokeStyle=c;ctx.globalAlpha=(1-f**3)*.7;
@@ -136,6 +170,16 @@
       ctx.lineTo(...head[1]);ctx.lineTo(...head[2]);ctx.closePath();
       if(glow){ctx.globalAlpha=glow;ctx.lineWidth=s*.24;ctx.stroke();ctx.globalAlpha=1;}
       ctx.lineWidth=.043*s;ctx.stroke();ctx.fill();
+      if(fx.shine?.ids.includes(id)&&graph.active.includes(id)){
+        const f=clamp((now-fx.shine.start)/fx.shine.duration,0,1);
+        ctx.save();ctx.globalAlpha=.78*Math.sin(f*Math.PI);
+        ctx.shadowColor=ctx.fillStyle=ctx.strokeStyle=dark?'#fff3b8':'#ffd071';
+        ctx.shadowBlur=12;ctx.lineWidth=.14*s;ctx.stroke();ctx.fill();ctx.restore();
+      }
+      const key=board.lockPair?.keyId===id, unlocking=fx.unlock?.id===id;
+      if(graph.active.includes(id)&&((key&&graph.lockedId!=null)||id===graph.lockedId||unlocking)){
+        emblem(body[0],key,shake,unlocking?clamp((now-fx.unlock.start)/fx.unlock.duration,0,1):0);
+      }
     }
     for(const id of graph.active) arrow(id);
     for(const anim of fx.flights){

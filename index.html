@@ -7,18 +7,19 @@
   <meta name="theme-color" content="#F7F5EF">
   <title>彩箭悠游</title>
   <link rel="icon" href="src/kite.svg">
-  <link rel="stylesheet" href="src/styles.css">
-  <script defer src="src/core.js"></script>
-  <script defer src="src/colors.js"></script>
-  <script defer src="src/generator.js"></script>
-  <script defer src="src/renderer.js"></script>
-  <script defer src="src/app.js"></script>
+  <link rel="stylesheet" href="src/styles.css?v=2.0">
+  <script defer src="src/core.js?v=2.0"></script>
+  <script defer src="src/colors.js?v=2.0"></script>
+  <script defer src="src/generator.js?v=2.0"></script>
+  <script defer src="src/renderer.js?v=2.0"></script>
+  <script defer src="src/app.js?v=2.0"></script>
 </head>
 <body>
   <main>
     <header>
       <h1><img src="src/kite.svg" width="38" height="38" alt="">彩箭悠游</h1>
-      <button id="density" aria-label="设置盘面疏密"><svg viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg><span id="size">经典 10×16</span></button>
+      <button id="overview" hidden>按住看全盘</button>
+      <button id="density" aria-label="设置难度"><svg viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg><span id="size">挑战 14×22</span></button>
     </header>
     <section id="stage" aria-label="彩箭棋盘">
       <canvas id="board" aria-label="轻点箭头移出，双指缩放，放大后拖动平移"></canvas>
@@ -26,7 +27,7 @@
     <div id="notice" role="status" aria-live="polite">轻点箭头，让它沿箭尖方向飞出</div>
     <section class="zoom" aria-label="棋盘缩放">
       <button id="minus" aria-label="缩小"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
-      <input type="range" min="100" max="300" step="1" value="100" id="scale" aria-label="缩放倍率">
+      <input type="range" min="100" max="350" step="1" value="100" id="scale" aria-label="缩放倍率">
       <button id="plus" aria-label="放大"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
       <output for="scale" id="ratio">1.0×</output>
       <button id="home" disabled><svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/><circle cx="12" cy="12" r="3"/></svg>归位</button>
@@ -50,14 +51,17 @@
         </div>
       </fieldset>
       <fieldset>
-        <legend>盘面疏密</legend>
+        <legend>难度</legend>
         <div class="choices">
-          <label><input type="radio" name="width" value="8"><span>舒展 8×13</span></label>
-          <label><input type="radio" name="width" value="10"><span>经典 10×16</span></label>
-          <label><input type="radio" name="width" value="12"><span>浓密 12×20</span></label>
+          <label><input type="radio" name="width" value="10"><span>舒展 10×16</span></label>
+          <label><input type="radio" name="width" value="14"><span>挑战 14×22</span></label>
+          <label><input type="radio" name="width" value="18"><span>大师 18×28</span></label>
         </div>
         <small>切换会换一盘，可用「撤销」返回。</small>
       </fieldset>
+      <label class="row"><span>趣味机关<small>钥匙锁与造型盘从下一盘起生效</small></span><input type="checkbox" id="fun" role="switch"></label>
+      <label class="row">首次受阻即指路<input type="checkbox" id="immediate" role="switch"></label>
+      <label class="row">显示清盘徽章<input type="checkbox" id="badge" role="switch"></label>
       <label class="row">柔和提示音<input type="checkbox" id="sound" role="switch"></label>
       <label class="row">轻触反馈<input type="checkbox" id="haptic" role="switch"></label>
       <label class="row">减弱动效<input type="checkbox" id="reduce" role="switch"></label>
