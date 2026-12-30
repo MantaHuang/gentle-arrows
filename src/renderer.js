@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const G=globalThis.Gentle, maxZoom=3.5;
+  const G=globalThis.Gentle, maxZoom=4;
   const clamp=(x,a,b)=>Math.min(b,Math.max(a,x));
   const add=([x,y],[a,b],s=1)=>[x+s*a,y+s*b];
   const dist=([x,y],[a,b])=>Math.hypot(x-a,y-b);
@@ -16,18 +16,17 @@
     get cell(){return this.base*this.zoom;}
     screen(p){return add(add(this.center,this.offset),add(p,this.origin,-1),this.cell);}
     grid(p){return add(this.origin,add(add(p,this.center,-1),this.offset,-1),1/this.cell);}
-    set(zoom,offset,elastic=false){
+    set(zoom,offset){
       this.zoom=clamp(zoom,1,maxZoom);
       this.offset=offset.map((x,i)=>{
-        const limit=Math.max(0,((i?this.h:this.w)*this.cell-(i?this.height:this.width))/2);
-        const v=clamp(x,-limit,limit);
-        return elastic&&this.zoom>1 ? v+10*Math.tanh((x-v)/32) : v;
+        const limit=((i?this.h:this.w)-1)*this.cell/2;
+        return clamp(x,-limit,limit);
       });
       return this;
     }
-    anchor(zoom,grid,point,elastic=false){
+    anchor(zoom,grid,point){
       const z=clamp(zoom,1,maxZoom);
-      return this.set(z,add(add(point,this.center,-1),add(grid,this.origin,-1),-this.base*z),elastic);
+      return this.set(z,add(add(point,this.center,-1),add(grid,this.origin,-1),-this.base*z));
     }
   }
   function segmentDistance(p,a,b){
@@ -63,10 +62,12 @@
     const side=[-d[1],d[0]], root=add(tip,d,-length);
     return {line,root,head:[add(root,side,half),tip,add(root,side,-half)]};
   }
-  function hit(board,active,view,p){
+  function hit(board,active,view,p,graph){
     const s=view.cell, radius=Math.min(24,.48*s), results=[];
     for(const id of active){
+      if(!inView(board.paths[id],view))continue;
       const {line,head,root}=shape(board.paths[id],view);
+      if((graph?.missing[id]||graph?.tone[id])&&dist(line[0],p)<=iconSize(s)*.47)return [id];
       // Include the base of the solid triangle as well as its sides.
       head.push(head[0]);
       let distance=segmentDistance(p,root,head[0]);
@@ -80,9 +81,97 @@
     if(results[0].direct) return [results[0].id];
     return results.filter(r=>r.distance-results[0].distance<4).map(r=>r.id);
   }
-  function travelToExit(path,w,h){
+  function travelToExit(path,w,h,v){
     const [dx,dy]=G.direction(path,w), [x,y]=G.xy(path.at(-1),w);
-    return path.length-1+(dx>0?w-x:dx<0?x+1:dy>0?h-y:y+1);
+    const grid=dx>0?w-x:dx<0?x+1:dy>0?h-y:y+1;
+    const [a,b]=v?v.screen([x,y]):[0,0];
+    const edge=v?1+(dx>0?v.width-a:dx<0?a:dy>0?v.height-b:b)/v.cell:0;
+    return path.length-1+Math.max(grid,edge);
+  }
+  const boxes=new WeakMap();
+  function inView(path,v){
+    let box=boxes.get(path);
+    if(!box){
+      const points=path.map(i=>G.xy(i,v.w)),x=points.map(p=>p[0]),y=points.map(p=>p[1]);
+      box=[[Math.min(...x)-.55,Math.min(...y)-.55],[Math.max(...x)+.55,Math.max(...y)+.55]];
+      boxes.set(path,box);
+    }
+    const [a,b]=v.screen(box[0]),[x,y]=v.screen(box[1]);
+    return x>=0&&y>=0&&a<=v.width&&b<=v.height;
+  }
+  function lost(board,active,v){
+    let best=Infinity,delta;
+    for(const id of active)for(const c of board.paths[id]){
+      const [x,y]=v.screen(G.xy(c,v.w));
+      if(x>=0&&x<=v.width&&y>=0&&y<=v.height)return null;
+      const d=[clamp(x,24,v.width-24)-x,clamp(y,24,v.height-24)-y],len=Math.hypot(...d);
+      if(len<best){delta=d;best=len;}
+    }
+    if(!delta)return null;
+    return {offset:add(v.offset,delta),label:'箭在'+(delta[0]>0?'左':delta[0]<0?'右':'')+
+      (delta[1]>0?'上':delta[1]<0?'下':'')+' · 归位'};
+  }
+  function dragDelta(g,p,z){
+    const d=add(p,g.last,-1),length=dist(p,g.last);
+    if(!g.drag&&length<=g.slop)return null;
+    const scale=(1+.14*clamp((2.2-z)/1.2,0,1))*(g.drag?1:1-g.slop/length);
+    g.drag=true;g.last=p;return d.map(x=>x*scale);
+  }
+  const iconSize=s=>Math.min(44,Math.max(s*.88,Math.min(s,21)));
+  // One vector vocabulary is shared by the board, first-use card and guide.
+  function emblem(ctx,point,size,kind,dark,filled=[],angle=0){
+    ctx.save();ctx.translate(...point);ctx.scale(size/24,size/24);ctx.rotate(angle);
+    ctx.lineCap='round';ctx.lineJoin='round';
+    const ice=kind==='frost',silver=kind.startsWith('silver');
+    const bg=ice||silver?(dark?'#17374A':'#E6F7FF'):(dark?'#412E18':'#FFF4CF');
+    const ink=ice||silver?(dark?'#BCEAFF':'#204F70'):(dark?'#FFDF97':'#794713');
+    function poly(points,close=false){
+      ctx.beginPath();ctx.moveTo(...points[0]);
+      for(const p of points.slice(1))ctx.lineTo(...p);
+      if(close)ctx.closePath();ctx.stroke();
+    }
+    function ring(x,y,r,diamond=false){
+      ctx.beginPath();
+      if(diamond){ctx.moveTo(x,y-r);ctx.lineTo(x+r,y);ctx.lineTo(x,y+r);ctx.lineTo(x-r,y);ctx.closePath();}
+      else ctx.arc(x,y,r,0,2*Math.PI);
+    }
+    ctx.fillStyle=bg;ctx.strokeStyle=ink;ctx.lineWidth=1.45;
+    ring(0,0,11);ctx.fill();ctx.stroke();ctx.lineWidth=2.1;
+    if(ice){
+      for(let i=0;i<6;i++){poly([[0,0],[0,-7.6]]);poly([[-2,-5],[0,-3.5],[2,-5]]);ctx.rotate(Math.PI/3);}
+    }else if(kind.endsWith('Key')){
+      ctx.rotate(-Math.PI/4);ring(-4,0,3.6,silver);ctx.stroke();
+      poly([[0,0],[7.6,0],[7.6,3]]);poly([[4,0],[4,2.4]]);
+    }else{
+      ctx.beginPath();ctx.arc(0,-2,3.6,Math.PI,2*Math.PI);ctx.lineTo(3.6,1);ctx.stroke();
+      poly([[-3.6,-2],[-3.6,0]]);
+      ctx.fillStyle=ink;ctx.beginPath();
+      if(ctx.roundRect)ctx.roundRect(-6,-1,12,8,1.6);else ctx.rect(-6,-1,12,8);
+      ctx.fill();
+      ctx.strokeStyle=ctx.fillStyle=bg;ctx.lineWidth=1.2;
+      if(kind==='double'||kind==='merge'){
+        for(let i=0;i<2;i++){
+          ring(i?2.8:-2.8,3,1.95,!!i);
+          if(filled[i]){ctx.fillStyle=dark?'#65F2C5':'#5FFEDB';ctx.fill();}else ctx.stroke();
+        }
+      }else{
+        ring(0,2.6,1.7,silver);ctx.fill();poly([[0,3],[0,5]]);
+      }
+      if(kind==='relay'){
+        ctx.fillStyle=dark?'#BCEAFF':'#9DDFFF';ctx.strokeStyle='#204F70';
+        ring(6,-5,3.6,true);ctx.fill();ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+  function edgeMarker(ctx,v,p,color,dark){
+    if(p[0]>=0&&p[1]>=0&&p[0]<=v.width&&p[1]<=v.height)return;
+    const [dx,dy]=add(p,v.center,-1);
+    const k=Math.min((v.center[0]-13)/Math.abs(dx),(v.center[1]-13)/Math.abs(dy));
+    ctx.save();ctx.translate(...add(v.center,[dx,dy],k));ctx.rotate(Math.atan2(dy,dx));
+    ctx.fillStyle=dark?'#172129':'#fffefa';ctx.strokeStyle=color;ctx.lineWidth=1.6;
+    ctx.beginPath();ctx.arc(0,0,11,0,Math.PI*2);ctx.fill();ctx.stroke();
+    ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(-2,-5);ctx.lineTo(3,0);ctx.lineTo(-2,5);ctx.stroke();ctx.restore();
   }
   function draw(ctx,board,graph,v,fx,now,dark){
     const s=v.cell, {stroke,bend}=metrics(s);
@@ -102,39 +191,10 @@
       }
       ctx.stroke();
     }
-    // The emblem sits at the tail, leaving the direction triangle unobscured.
-    function emblem(point,key,shake,opening){
-      ctx.save();ctx.translate(...point);
-      const unit=Math.max(18,s*.84)/24;
-      ctx.scale(unit,unit);ctx.rotate(shake);
-      if(opening){
-        ctx.globalAlpha=1-opening**3;
-        ctx.shadowBlur=12;ctx.shadowColor='#E6B14A';
-      }
-      ctx.fillStyle=dark?'#30291E':'#FFF9E9';
-      ctx.strokeStyle=dark?'#F2C880':'#91602B';
-      ctx.lineWidth=1.6;ctx.beginPath();ctx.arc(0,0,11,0,Math.PI*2);ctx.fill();ctx.stroke();
-      ctx.shadowBlur=0;
-      ctx.strokeStyle=ctx.fillStyle=dark?'#FFE1A1':'#654216';
-      ctx.lineWidth=2.15;
-      if(key){
-        ctx.rotate(-Math.PI/4);
-        ctx.beginPath();ctx.arc(-4,0,3.3,0,Math.PI*2);ctx.stroke();
-        line([[-.6,0],[7,0],[7,2.7]],[[3.8,0],[3.8,2]]);
-      }else{
-        ctx.save();ctx.translate(-3.4,0);ctx.rotate(-Math.min(1,opening*3)*1.35);
-        ctx.beginPath();ctx.moveTo(0,-.6);ctx.lineTo(0,-3);
-        ctx.arc(3.4,-3,3.4,Math.PI,2*Math.PI);ctx.lineTo(6.8,-.6);ctx.stroke();
-        ctx.restore();
-        ctx.beginPath();ctx.rect(-5.4,-.6,10.8,7.2);ctx.fill();ctx.stroke();
-        ctx.strokeStyle=dark?'#30291E':'#FFF9E9';ctx.lineWidth=1.8;line([[0,2],[0,4]]);
-      }
-      ctx.restore();
-    }
     function arrow(id,travel=0){
       const path=board.paths[id], c=G.palette[board.colors[id]][+dark];
       const mark=fx.mark;
-      let nudge=0, shake=0, glow=fx.selected.includes(id)?.28:0;
+      let nudge=0, shake=0, glow=fx.selected.includes(id)?.34:0;
       if(mark){
         const f=clamp((now-mark.start)/mark.duration,0,1);
         if(mark.ids.includes(id)) glow=Math.max(glow,(1-f**4)*.28);
@@ -176,16 +236,36 @@
         ctx.shadowColor=ctx.fillStyle=ctx.strokeStyle=dark?'#fff3b8':'#ffd071';
         ctx.shadowBlur=12;ctx.lineWidth=.14*s;ctx.stroke();ctx.fill();ctx.restore();
       }
-      const key=board.lockPair?.keyId===id, unlocking=fx.unlock?.id===id;
-      if(graph.active.includes(id)&&((key&&graph.lockedId!=null)||id===graph.lockedId||unlocking)){
-        emblem(body[0],key,shake,unlocking?clamp((now-fx.unlock.start)/fx.unlock.duration,0,1):0);
+      if(graph.gone.has(id))return;
+      const gate=graph.gates[id],tone=graph.tone[id],missing=graph.missing[id];
+      let kind,filled=[];
+      if(missing){
+        if(gate.frost)kind='frost';
+        else if(gate.all.length===2){
+          kind='double';
+          filled=['gold','silver'].map(c=>gate.all.some(j=>graph.tone[j]===c&&graph.gone.has(j)));
+        }else kind=tone?'relay':graph.tone[missing[0]]+'Lock';
+      }else if(tone)kind=tone+'Key';
+      const opening=fx.unlocks?.find(a=>a.id===id);
+      if(opening){
+        const t=clamp((now-opening.start)/opening.duration,0,1);
+        ctx.save();ctx.globalAlpha=(1-t)*.95;ctx.strokeStyle=gate.frost?'#65C7FF':'#FFB637';
+        ctx.shadowBlur=12;ctx.shadowColor=ctx.strokeStyle;ctx.lineWidth=3;
+        ctx.beginPath();ctx.arc(...body[0],iconSize(s)*(.44+t*.45),0,Math.PI*2);ctx.stroke();ctx.restore();
       }
+      if(kind) emblem(ctx,body[0],iconSize(s),kind,dark,filled,shake);
     }
-    for(const id of graph.active) arrow(id);
     for(const anim of fx.flights){
       const t=clamp((now-anim.start)/anim.duration,0,1);
-      arrow(anim.id,anim.distance*(.42*t+.58*t*t));
+      ctx.save();ctx.globalAlpha=(1-.52*Math.min(1,t*4))*Math.min(1,(1-t)*5);
+      arrow(anim.id,anim.distance*(.42*t+.58*t*t));ctx.restore();
+    }
+    for(const id of graph.active)if(inView(board.paths[id],v))arrow(id);
+    for(const id of new Set([...fx.selected,...(fx.mark?.ids||[])])){
+      const path=board.paths[id],color=G.palette[board.colors[id]][+dark];
+      const ends=fx.selected.includes(id)?[path[0],path.at(-1)]:[fx.mark.kind==='lock'?path[0]:path.at(-1)];
+      for(const c of ends) edgeMarker(ctx,v,v.screen(G.xy(c,v.w)),color,dark);
     }
   }
-  Object.assign(G,{maxZoom,View,clamp,add,mid,dist,slide,hit,travelToExit,draw});
+  Object.assign(G,{maxZoom,View,clamp,add,mid,dist,slide,hit,travelToExit,draw,emblem,lost,dragDelta});
 })();
